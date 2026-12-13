@@ -1,6 +1,7 @@
 import io
 import json
 import streamlit as st
+from fpdf import FPDF
 from google import genai
 from google.genai import types
 from google.genai.errors import ClientError
@@ -47,6 +48,80 @@ def extract_pptx_text(file_bytes: bytes) -> str:
     return "\n\n".join(slides_text)
 
 
+def sanitize_pdf_text(text: str) -> str:
+    """Replace common Unicode punctuation with ASCII equivalents for standard PDF fonts."""
+    replacements = {
+        "\u2013": "-",
+        "\u2014": "--",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2022": "*",
+        "\u2026": "...",
+    }
+    for k, v in replacements.items():
+        text = text.replace(k, v)
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def build_qa_pdf(data: dict, q_type_label: str) -> bytes:
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    # Title
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 10, "Ultimate Study Mate - Q&A Sheet", ln=True)
+    pdf.set_font("Helvetica", "I", 11)
+    pdf.cell(0, 8, sanitize_pdf_text(f"Format: {q_type_label}"), ln=True)
+    pdf.ln(4)
+
+    # MCQs Section
+    if data.get("mcqs"):
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.cell(0, 9, "Multiple Choice Questions", ln=True)
+        pdf.ln(2)
+        for i, q in enumerate(data["mcqs"], start=1):
+            pdf.set_font("Helvetica", "B", 11)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Q{i}. {q['question']}"))
+            pdf.set_font("Helvetica", "", 10)
+            for opt in q["options"]:
+                pdf.multi_cell(0, 6, sanitize_pdf_text(f"   {opt}"))
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Answer: {q['answer']}"))
+            pdf.set_font("Helvetica", "I", 10)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Explanation: {q['explanation']}"))
+            pdf.ln(3)
+
+    # Short Answers Section
+    if data.get("short_answers"):
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.cell(0, 9, "Short Answer / Viva Questions", ln=True)
+        pdf.ln(2)
+        for i, q in enumerate(data["short_answers"], start=1):
+            pdf.set_font("Helvetica", "B", 11)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Q{i}. {q['question']}"))
+            pdf.set_font("Helvetica", "", 10)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Model Answer: {q['model_answer']}"))
+            pdf.ln(3)
+
+    # Long Answers Section
+    if data.get("long_answers"):
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.cell(0, 9, "Long Answer Questions", ln=True)
+        pdf.ln(2)
+        for i, q in enumerate(data["long_answers"], start=1):
+            pdf.set_font("Helvetica", "B", 11)
+            pdf.multi_cell(0, 6, sanitize_pdf_text(f"Q{i}. {q['question']}"))
+            pdf.set_font("Helvetica", "", 10)
+            clean_ans = q["model_answer"].replace("**", "").replace("###", "").replace("##", "")
+            pdf.multi_cell(0, 6, sanitize_pdf_text(clean_ans))
+            pdf.ln(4)
+
+    return bytes(pdf.output())
+
+
 # ==========================================
 # HEADER & PROGRESS BAR
 # ==========================================
@@ -82,7 +157,7 @@ elif st.session_state.step == 2:
     st.subheader(f"2. Upload {src} & Choose Question Style")
 
     uploaded_content = None
-    content_mode = None  # "image", "pdf", or "text"
+    content_mode = None
 
     if src == "Picture":
         input_method = st.radio("Input Method:", ["Upload Image File", "Use Camera"], horizontal=True)
@@ -197,7 +272,7 @@ elif st.session_state.step == 2:
                 st.error(f"Unexpected Error: {e}")
 
 # ==========================================
-# PAGE 3: FINAL QUIZ & STUDY OUTPUT
+# PAGE 3: FINAL QUIZ & PDF EXPORT
 # ==========================================
 elif st.session_state.step == 3:
     st.subheader(f"3. Practice Test ({st.session_state.q_type})")
@@ -242,12 +317,24 @@ elif st.session_state.step == 3:
                 st.markdown(q["model_answer"])
 
     st.divider()
+
+    # PDF Download Section
+    pdf_bytes = build_qa_pdf(data, st.session_state.q_type)
+    st.download_button(
+        label="Download All Q&A as PDF",
+        data=pdf_bytes,
+        file_name="StudyMate_QA_Notes.pdf",
+        mime="application/pdf",
+        type="primary",
+        use_container_width=True,
+    )
+
     col1, col2 = st.columns(2)
     with col1:
         if st.button("← Change Question Type", use_container_width=True):
             go_to(2)
     with col2:
-        if st.button("Upload New Material", type="primary", use_container_width=True):
+        if st.button("Upload New Material", use_container_width=True):
             st.session_state.quiz_data = None
             go_to(1)
 
