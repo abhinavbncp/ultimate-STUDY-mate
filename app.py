@@ -7,6 +7,7 @@ from google.genai import types
 from google.genai.errors import ClientError
 from PIL import Image
 from pptx import Presentation
+from pydantic import BaseModel
 
 # ==========================================
 # PAGE CONFIG & CREATOR METADATA
@@ -39,6 +40,27 @@ defaults = {
 for key, val in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = val
+
+
+# ==========================================
+# STRUCTURED OUTPUT SCHEMA (PREVENTS JSON ERRORS)
+# ==========================================
+class MCQItem(BaseModel):
+    question: str
+    options: list[str]
+    answer: str
+    explanation: str
+
+
+class QAItem(BaseModel):
+    question: str
+    model_answer: str
+
+
+class QuizSchema(BaseModel):
+    mcqs: list[MCQItem]
+    short_answers: list[QAItem]
+    long_answers: list[QAItem]
 
 
 def go_to(step_num: int):
@@ -160,7 +182,9 @@ def build_compiled_pdf(batch_results: list, q_type_label: str, difficulty_label:
 # TOP HEADER & STEP INDICATOR
 # ==========================================
 st.title(APP_TITLE)
-st.caption(f"Turn up to {MAX_FILES} slides, PDFs, or textbook pages into one compiled revision test • Created by **{CREATOR_NAME}**")
+st.caption(
+    f"Turn up to {MAX_FILES} slides, PDFs, or textbook pages into one compiled revision test • Created by **{CREATOR_NAME}**"
+)
 
 step_labels = {
     1: "Step 1 of 3: Choose Material Format",
@@ -304,7 +328,9 @@ elif st.session_state.step == 2:
 
     if prepared_items:
         total_est = len(prepared_items) * num_q
-        st.info(f"**Batch Summary:** {len(prepared_items)} file(s) × {num_q} questions = **~{total_est} total questions** compiled into one PDF.")
+        st.info(
+            f"**Batch Summary:** {len(prepared_items)} file(s) × {num_q} questions = **~{total_est} total questions** compiled into one PDF."
+        )
 
     st.write("")
     col_back, col_next = st.columns([1, 2])
@@ -333,31 +359,11 @@ elif st.session_state.step == 2:
 
             prompt = f"""
             You are an expert university tutor. Strictly based on the provided study material ("{item['name']}"),
-            generate {num_q} questions of type: "{q_type}" at "{difficulty}" difficulty.
-
-            Return ONLY valid JSON matching this exact schema (leave unused lists empty `[]`):
-            {{
-              "mcqs": [
-                {{
-                  "question": "...",
-                  "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
-                  "answer": "A) ...",
-                  "explanation": "..."
-                }}
-              ],
-              "short_answers": [
-                {{
-                  "question": "...",
-                  "model_answer": "Concise 3-4 line key-point answer"
-                }}
-              ],
-              "long_answers": [
-                {{
-                  "question": "...",
-                  "model_answer": "Detailed structured answer with headings and bullet points suitable for a 5-to-10 mark exam"
-                }}
-              ]
-            }}
+            generate {num_q} total questions of type: "{q_type}" at "{difficulty}" difficulty.
+            - Keep explanations to 1-2 crisp sentences.
+            - Keep short_answers to 3-4 concise key points.
+            - Keep long_answers to 5-6 structured exam bullet points so all {num_q} questions fit cleanly.
+            - Leave unused question category lists empty [].
             """
 
             if item["mode"] == "image":
@@ -370,20 +376,31 @@ elif st.session_state.step == 2:
             else:
                 payload = [f"Study Material ({item['name']}):\n{item['content']}\n\n{prompt}"]
 
-            try:
-                response = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=payload,
-                    config=types.GenerateContentConfig(response_mime_type="application/json"),
-                )
-                parsed = json.loads(response.text)
+            parsed = None
+            last_err = None
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=payload,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            response_schema=QuizSchema,
+                            max_output_tokens=8192,
+                        ),
+                    )
+                    if getattr(response, "parsed", None) is not None:
+                        parsed = response.parsed.model_dump()
+                    else:
+                        parsed = json.loads(response.text)
+                    break
+                except (json.JSONDecodeError, ClientError, Exception) as e:
+                    last_err = e
+
+            if parsed is not None:
                 results.append({"file_name": item["name"], "quiz_data": parsed})
-            except ClientError as e:
-                st.error(f"AI Service Error on '{item['name']}' ({e.code}): {e.message}")
-                had_error = True
-                break
-            except Exception as e:
-                st.error(f"Error processing '{item['name']}': {e}")
+            else:
+                st.error(f"Error processing '{item['name']}': {last_err}")
                 had_error = True
                 break
 
@@ -411,7 +428,7 @@ elif st.session_state.step == 3:
 
     reveal_all = st.toggle("Show all model answers & explanations immediately", value=False)
 
-    # Top Quick-Download Button for convenience when there are many questions
+    # Top Quick-Download Button
     pdf_bytes = build_compiled_pdf(results, st.session_state.q_type, st.session_state.difficulty)
     download_filename = (
         f"{results[0]['file_name']}_QA_Notes.pdf"
