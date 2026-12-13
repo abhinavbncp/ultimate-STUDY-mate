@@ -13,6 +13,7 @@ from pptx import Presentation
 # ==========================================
 CREATOR_NAME = "Abhinav Singh"
 APP_TITLE = "Ultimate Study Mate"
+MAX_FILES = 5
 
 st.set_page_config(
     page_title=f"{APP_TITLE} | by {CREATOR_NAME}",
@@ -31,8 +32,7 @@ client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 defaults = {
     "step": 1,
     "source_type": None,
-    "source_name": "Study_Notes",
-    "quiz_data": None,
+    "batch_results": [],  # List of dicts: {"file_name": str, "quiz_data": dict}
     "q_type": None,
     "difficulty": "Standard Exam Level",
 }
@@ -88,16 +88,16 @@ def write_block(pdf: FPDF, text: str, font_style: str = "", font_size: int = 10,
     pdf.multi_cell(pdf.epw, line_height, safe_text, wrapmode="CHAR")
 
 
-def build_qa_pdf(data: dict, q_type_label: str, difficulty_label: str, topic_name: str) -> bytes:
+def build_compiled_pdf(batch_results: list, q_type_label: str, difficulty_label: str) -> bytes:
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
 
-    # Header Banner
-    write_block(pdf, f"{APP_TITLE} - Revision Q&A Sheet", font_style="B", font_size=16, line_height=9)
+    # Main Cover / Header Banner
+    write_block(pdf, f"{APP_TITLE} - Compiled Revision Q&A Pack", font_style="B", font_size=16, line_height=9)
     write_block(
         pdf,
-        f"Created using {APP_TITLE} by {CREATOR_NAME} | Source: {topic_name}",
+        f"Created using {APP_TITLE} by {CREATOR_NAME} | Files Included: {len(batch_results)}",
         font_style="I",
         font_size=9,
         line_height=6,
@@ -109,38 +109,49 @@ def build_qa_pdf(data: dict, q_type_label: str, difficulty_label: str, topic_nam
         font_size=10,
         line_height=6,
     )
-    pdf.ln(4)
+    pdf.ln(5)
 
-    # MCQs Section
-    if data.get("mcqs"):
-        write_block(pdf, "1. Multiple Choice Questions", font_style="B", font_size=13, line_height=8)
-        pdf.ln(2)
-        for i, q in enumerate(data["mcqs"], start=1):
-            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-            for opt in q["options"]:
-                write_block(pdf, f"   {opt}", font_style="", font_size=10)
-            write_block(pdf, f"Correct Answer: {q['answer']}", font_style="B", font_size=10)
-            write_block(pdf, f"Explanation: {q['explanation']}", font_style="I", font_size=10)
-            pdf.ln(3)
+    for file_idx, item in enumerate(batch_results, start=1):
+        fname = item["file_name"]
+        data = item["quiz_data"]
 
-    # Short Answers Section
-    if data.get("short_answers"):
-        write_block(pdf, "Short Answer / Viva Questions", font_style="B", font_size=13, line_height=8)
-        pdf.ln(2)
-        for i, q in enumerate(data["short_answers"], start=1):
-            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-            write_block(pdf, f"Model Answer: {q['model_answer']}", font_style="", font_size=10)
-            pdf.ln(3)
+        if file_idx > 1:
+            pdf.add_page()
 
-    # Long Answers Section
-    if data.get("long_answers"):
-        write_block(pdf, "Long Answer Questions", font_style="B", font_size=13, line_height=8)
+        # File Section Header
+        write_block(pdf, f"FILE {file_idx}: {fname}", font_style="B", font_size=14, line_height=9)
         pdf.ln(2)
-        for i, q in enumerate(data["long_answers"], start=1):
-            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-            clean_ans = q["model_answer"].replace("**", "").replace("###", "").replace("##", "")
-            write_block(pdf, clean_ans, font_style="", font_size=10)
-            pdf.ln(4)
+
+        # MCQs Section
+        if data.get("mcqs"):
+            write_block(pdf, "Multiple Choice Questions", font_style="B", font_size=12, line_height=8)
+            pdf.ln(1)
+            for i, q in enumerate(data["mcqs"], start=1):
+                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+                for opt in q["options"]:
+                    write_block(pdf, f"   {opt}", font_style="", font_size=10)
+                write_block(pdf, f"Correct Answer: {q['answer']}", font_style="B", font_size=10)
+                write_block(pdf, f"Explanation: {q['explanation']}", font_style="I", font_size=10)
+                pdf.ln(3)
+
+        # Short Answers Section
+        if data.get("short_answers"):
+            write_block(pdf, "Short Answer / Viva Questions", font_style="B", font_size=12, line_height=8)
+            pdf.ln(1)
+            for i, q in enumerate(data["short_answers"], start=1):
+                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+                write_block(pdf, f"Model Answer: {q['model_answer']}", font_style="", font_size=10)
+                pdf.ln(3)
+
+        # Long Answers Section
+        if data.get("long_answers"):
+            write_block(pdf, "Long Answer Questions", font_style="B", font_size=12, line_height=8)
+            pdf.ln(1)
+            for i, q in enumerate(data["long_answers"], start=1):
+                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+                clean_ans = q["model_answer"].replace("**", "").replace("###", "").replace("##", "")
+                write_block(pdf, clean_ans, font_style="", font_size=10)
+                pdf.ln(4)
 
     return bytes(pdf.output())
 
@@ -149,12 +160,12 @@ def build_qa_pdf(data: dict, q_type_label: str, difficulty_label: str, topic_nam
 # TOP HEADER & STEP INDICATOR
 # ==========================================
 st.title(APP_TITLE)
-st.caption(f"Turn your slides, PDFs, and textbook pages into instant exam practice • Created by **{CREATOR_NAME}**")
+st.caption(f"Turn up to {MAX_FILES} slides, PDFs, or textbook pages into one compiled revision test • Created by **{CREATOR_NAME}**")
 
 step_labels = {
     1: "Step 1 of 3: Choose Material Format",
-    2: "Step 2 of 3: Upload & Customize Questions",
-    3: "Step 3 of 3: Practice & Download PDF",
+    2: f"Step 2 of 3: Upload (Up to {MAX_FILES} Files) & Customize",
+    3: "Step 3 of 3: Practice & Download Compiled PDF",
 }
 st.progress(st.session_state.step / 3, text=step_labels[st.session_state.step])
 st.divider()
@@ -164,30 +175,30 @@ st.divider()
 # ==========================================
 if st.session_state.step == 1:
     st.subheader("What are you studying from today?")
-    st.write("Pick your study material format below to get started:")
+    st.write(f"Pick your study material format below (you can upload up to **{MAX_FILES} files** at once):")
 
     col1, col2, col3 = st.columns(3)
     with col1:
         with st.container(border=True):
-            st.markdown("#### Picture / Page")
-            st.caption("Snap a textbook page, diagram, or handwritten notes.")
-            if st.button("Select Picture", use_container_width=True, type="primary"):
+            st.markdown("#### Pictures / Pages")
+            st.caption(f"Upload up to {MAX_FILES} textbook pages, diagrams, or notes.")
+            if st.button("Select Pictures", use_container_width=True, type="primary"):
                 st.session_state.source_type = "Picture"
                 go_to(2)
 
     with col2:
         with st.container(border=True):
-            st.markdown("#### Lecture PPT")
-            st.caption("Upload `.pptx` slides to extract key exam questions.")
-            if st.button("Select PPT", use_container_width=True, type="primary"):
+            st.markdown("#### Lecture PPTs")
+            st.caption(f"Upload up to {MAX_FILES} `.pptx` slide decks together.")
+            if st.button("Select PPTs", use_container_width=True, type="primary"):
                 st.session_state.source_type = "PPT"
                 go_to(2)
 
     with col3:
         with st.container(border=True):
             st.markdown("#### PDF Notes")
-            st.caption("Upload chapter PDFs, handouts, or reference guides.")
-            if st.button("Select PDF", use_container_width=True, type="primary"):
+            st.caption(f"Upload up to {MAX_FILES} chapter PDFs or handouts at once.")
+            if st.button("Select PDFs", use_container_width=True, type="primary"):
                 st.session_state.source_type = "PDF"
                 go_to(2)
 
@@ -196,50 +207,73 @@ if st.session_state.step == 1:
 # ==========================================
 elif st.session_state.step == 2:
     src = st.session_state.source_type
-    st.subheader(f"Upload your {src}")
+    st.subheader(f"Upload up to {MAX_FILES} {src}s")
 
-    uploaded_content = None
-    content_mode = None
-    clean_name = "Study_Notes"
+    prepared_items = []  # List of {"name": str, "mode": str, "content": Any}
 
     if src == "Picture":
         input_method = st.radio(
-            "How would you like to add the image?",
-            ["Upload Image File", "Take Live Photo"],
+            "How would you like to add images?",
+            [f"Upload Image Files (Up to {MAX_FILES})", "Take Live Camera Photo (1 Page)"],
             horizontal=True,
         )
-        if input_method == "Upload Image File":
-            pic = st.file_uploader("Choose a JPG or PNG image", type=["jpg", "jpeg", "png"])
+        if input_method.startswith("Upload"):
+            pics = st.file_uploader(
+                f"Choose up to {MAX_FILES} JPG or PNG images",
+                type=["jpg", "jpeg", "png"],
+                accept_multiple_files=True,
+            )
+            if pics:
+                if len(pics) > MAX_FILES:
+                    st.warning(f"Maximum {MAX_FILES} files allowed at once. Only the first {MAX_FILES} will be processed.")
+                    pics = pics[:MAX_FILES]
+                cols = st.columns(len(pics))
+                for idx, p in enumerate(pics):
+                    img = Image.open(p)
+                    clean_name = p.name.rsplit(".", 1)[0]
+                    prepared_items.append({"name": clean_name, "mode": "image", "content": img})
+                    with cols[idx]:
+                        st.image(img, caption=clean_name, use_container_width=True)
         else:
             pic = st.camera_input("Hold the page steady and snap a clear photo")
-
-        if pic:
-            uploaded_content = Image.open(pic)
-            content_mode = "image"
-            clean_name = pic.name.rsplit(".", 1)[0] if hasattr(pic, "name") else "Captured_Page"
-            st.image(uploaded_content, caption="Uploaded Page Preview", use_container_width=True)
+            if pic:
+                img = Image.open(pic)
+                prepared_items.append({"name": "Captured_Page", "mode": "image", "content": img})
+                st.image(img, caption="Captured Page Preview", use_container_width=True)
 
     elif src == "PPT":
-        ppt_file = st.file_uploader("Upload your PowerPoint file (.pptx)", type=["pptx"])
-        if ppt_file:
-            extracted = extract_pptx_text(ppt_file.read())
-            if extracted.strip():
-                uploaded_content = extracted
-                content_mode = "text"
-                clean_name = ppt_file.name.rsplit(".", 1)[0]
-                st.success(f"Loaded **{ppt_file.name}** successfully.")
-                with st.expander("Preview Extracted Slide Text"):
-                    st.text(extracted[:1500] + ("..." if len(extracted) > 1500 else ""))
-            else:
-                st.warning("No readable text found in this PPTX. If slides are scanned images, save as PDF and upload as PDF.")
+        ppt_files = st.file_uploader(
+            f"Upload up to {MAX_FILES} PowerPoint files (.pptx)",
+            type=["pptx"],
+            accept_multiple_files=True,
+        )
+        if ppt_files:
+            if len(ppt_files) > MAX_FILES:
+                st.warning(f"Maximum {MAX_FILES} files allowed at once. Only the first {MAX_FILES} will be processed.")
+                ppt_files = ppt_files[:MAX_FILES]
+            for pf in ppt_files:
+                extracted = extract_pptx_text(pf.read())
+                clean_name = pf.name.rsplit(".", 1)[0]
+                if extracted.strip():
+                    prepared_items.append({"name": clean_name, "mode": "text", "content": extracted})
+                    st.success(f"Ready: **{pf.name}**")
+                else:
+                    st.warning(f"Skipped **{pf.name}** (no readable text found; convert scanned slides to PDF first).")
 
     elif src == "PDF":
-        pdf_file = st.file_uploader("Upload your PDF file (.pdf)", type=["pdf"])
-        if pdf_file:
-            uploaded_content = pdf_file.read()
-            content_mode = "pdf"
-            clean_name = pdf_file.name.rsplit(".", 1)[0]
-            st.success(f"Loaded **{pdf_file.name}** successfully.")
+        pdf_files = st.file_uploader(
+            f"Upload up to {MAX_FILES} PDF files (.pdf)",
+            type=["pdf"],
+            accept_multiple_files=True,
+        )
+        if pdf_files:
+            if len(pdf_files) > MAX_FILES:
+                st.warning(f"Maximum {MAX_FILES} files allowed at once. Only the first {MAX_FILES} will be processed.")
+                pdf_files = pdf_files[:MAX_FILES]
+            for pdf_f in pdf_files:
+                clean_name = pdf_f.name.rsplit(".", 1)[0]
+                prepared_items.append({"name": clean_name, "mode": "pdf", "content": pdf_f.read()})
+                st.success(f"Ready: **{pdf_f.name}**")
 
     st.divider()
     st.subheader("Customize Your Test")
@@ -266,7 +300,11 @@ elif st.session_state.step == 2:
             index=1,
         )
 
-    num_q = st.slider("Number of questions to generate", min_value=3, max_value=15, value=6)
+    num_q = st.slider("Number of questions PER FILE", min_value=3, max_value=20, value=8)
+
+    if prepared_items:
+        total_est = len(prepared_items) * num_q
+        st.info(f"**Batch Summary:** {len(prepared_items)} file(s) × {num_q} questions = **~{total_est} total questions** compiled into one PDF.")
 
     st.write("")
     col_back, col_next = st.columns([1, 2])
@@ -276,16 +314,25 @@ elif st.session_state.step == 2:
 
     with col_next:
         generate_clicked = st.button(
-            "Generate Practice Questions →",
+            f"Generate Questions ({len(prepared_items)} File{'s' if len(prepared_items) != 1 else ''}) →",
             type="primary",
             use_container_width=True,
-            disabled=(uploaded_content is None),
+            disabled=(len(prepared_items) == 0),
         )
 
-    if generate_clicked and uploaded_content is not None:
-        with st.spinner("Reading your material and crafting exam-style questions..."):
+    if generate_clicked and prepared_items:
+        results = []
+        progress_bar = st.progress(0, text="Starting batch generation...")
+        had_error = False
+
+        for idx, item in enumerate(prepared_items):
+            progress_bar.progress(
+                idx / len(prepared_items),
+                text=f"Analyzing file {idx + 1} of {len(prepared_items)}: {item['name']}...",
+            )
+
             prompt = f"""
-            You are an expert university tutor. Strictly based on the provided study material,
+            You are an expert university tutor. Strictly based on the provided study material ("{item['name']}"),
             generate {num_q} questions of type: "{q_type}" at "{difficulty}" difficulty.
 
             Return ONLY valid JSON matching this exact schema (leave unused lists empty `[]`):
@@ -313,15 +360,15 @@ elif st.session_state.step == 2:
             }}
             """
 
-            if content_mode == "image":
-                payload = [uploaded_content, prompt]
-            elif content_mode == "pdf":
+            if item["mode"] == "image":
+                payload = [item["content"], prompt]
+            elif item["mode"] == "pdf":
                 payload = [
-                    types.Part.from_bytes(data=uploaded_content, mime_type="application/pdf"),
+                    types.Part.from_bytes(data=item["content"], mime_type="application/pdf"),
                     prompt,
                 ]
             else:
-                payload = [f"Study Material:\n{uploaded_content}\n\n{prompt}"]
+                payload = [f"Study Material ({item['name']}):\n{item['content']}\n\n{prompt}"]
 
             try:
                 response = client.models.generate_content(
@@ -329,101 +376,132 @@ elif st.session_state.step == 2:
                     contents=payload,
                     config=types.GenerateContentConfig(response_mime_type="application/json"),
                 )
-                st.session_state.quiz_data = json.loads(response.text)
-                st.session_state.q_type = q_type
-                st.session_state.difficulty = difficulty
-                st.session_state.source_name = clean_name
-                go_to(3)
+                parsed = json.loads(response.text)
+                results.append({"file_name": item["name"], "quiz_data": parsed})
             except ClientError as e:
-                st.error(f"AI Service Error ({e.code}): {e.message}")
+                st.error(f"AI Service Error on '{item['name']}' ({e.code}): {e.message}")
+                had_error = True
+                break
             except Exception as e:
-                st.error(f"Something went wrong while generating questions: {e}")
+                st.error(f"Error processing '{item['name']}': {e}")
+                had_error = True
+                break
+
+        if not had_error and results:
+            progress_bar.progress(1.0, text="All files processed!")
+            st.session_state.batch_results = results
+            st.session_state.q_type = q_type
+            st.session_state.difficulty = difficulty
+            go_to(3)
 
 # ==========================================
-# PAGE 3: FINAL QUIZ & PDF EXPORT
+# PAGE 3: FINAL QUIZ & COMPILED PDF EXPORT
 # ==========================================
 elif st.session_state.step == 3:
-    data = st.session_state.quiz_data
+    results = st.session_state.batch_results
 
-    if not data:
+    if not results:
         st.warning("No questions found. Let's upload your study material first.")
         if st.button("Go to Step 1"):
             go_to(1)
         st.stop()
 
-    st.subheader(f"Practice Test: {st.session_state.source_name}")
+    st.subheader(f"Compiled Practice Set ({len(results)} File{'s' if len(results) != 1 else ''})")
     st.caption(f"{st.session_state.q_type} • {st.session_state.difficulty}")
 
     reveal_all = st.toggle("Show all model answers & explanations immediately", value=False)
 
-    # Render MCQs
-    if data.get("mcqs"):
-        st.markdown("### Multiple Choice Questions")
-        score = 0
-        answered = 0
-        for i, q in enumerate(data["mcqs"]):
-            with st.container(border=True):
-                st.markdown(f"**Q{i+1}. {q['question']}**")
-                choice = st.radio(
-                    "Select your answer:",
-                    q["options"],
-                    key=f"mcq_res_{i}",
-                    index=None,
-                    label_visibility="collapsed",
-                )
-                if choice:
-                    answered += 1
-                    if choice == q["answer"]:
-                        st.success(f"Correct! {q['explanation']}")
-                        score += 1
-                    else:
-                        st.error(f"Incorrect. Correct answer: **{q['answer']}** — {q['explanation']}")
-                elif reveal_all:
-                    st.info(f"Answer: **{q['answer']}** — {q['explanation']}")
-
-        if answered > 0:
-            st.metric("Current MCQ Score", f"{score} / {len(data['mcqs'])}", f"{answered} of {len(data['mcqs'])} answered")
-
-    # Render Short Answers
-    if data.get("short_answers"):
-        st.markdown("### Short Answer / Viva Questions")
-        for i, q in enumerate(data["short_answers"]):
-            with st.container(border=True):
-                st.markdown(f"**Q{i+1}. {q['question']}**")
-                st.text_area(
-                    "Draft your answer here to practice:",
-                    key=f"sa_input_{i}",
-                    height=75,
-                    placeholder="Type key points before checking the model answer...",
-                )
-                with st.expander("View Model Answer", expanded=reveal_all):
-                    st.write(q["model_answer"])
-
-    # Render Long Answers
-    if data.get("long_answers"):
-        st.markdown("### Long Answer Questions")
-        for i, q in enumerate(data["long_answers"]):
-            with st.container(border=True):
-                st.markdown(f"**Q{i+1}. {q['question']}**")
-                with st.expander("View Structured Exam Answer", expanded=reveal_all):
-                    st.markdown(q["model_answer"])
-
-    st.divider()
-
-    # PDF Download Section
-    pdf_bytes = build_qa_pdf(
-        data,
-        st.session_state.q_type,
-        st.session_state.difficulty,
-        st.session_state.source_name,
+    # Top Quick-Download Button for convenience when there are many questions
+    pdf_bytes = build_compiled_pdf(results, st.session_state.q_type, st.session_state.difficulty)
+    download_filename = (
+        f"{results[0]['file_name']}_QA_Notes.pdf"
+        if len(results) == 1
+        else f"Compiled_{len(results)}_Files_StudyMate_QA.pdf"
     )
     st.download_button(
-        label="Download Complete Q&A Sheet (PDF)",
+        label=f"Download Compiled Q&A Pack ({len(results)} File{'s' if len(results) != 1 else ''} in 1 PDF)",
         data=pdf_bytes,
-        file_name=f"{st.session_state.source_name}_QA_Notes.pdf",
+        file_name=download_filename,
         mime="application/pdf",
         type="primary",
         use_container_width=True,
+    )
+
+    # Render each file's questions in a clean section
+    for f_idx, item in enumerate(results):
+        fname = item["file_name"]
+        data = item["quiz_data"]
+
+        st.divider()
+        st.markdown(f"## File {f_idx + 1}: {fname}")
+
+        # MCQs
+        if data.get("mcqs"):
+            st.markdown("### Multiple Choice Questions")
+            score = 0
+            answered = 0
+            for i, q in enumerate(data["mcqs"]):
+                with st.container(border=True):
+                    st.markdown(f"**Q{i+1}. {q['question']}**")
+                    choice = st.radio(
+                        "Select your answer:",
+                        q["options"],
+                        key=f"mcq_{f_idx}_{i}",
+                        index=None,
+                        label_visibility="collapsed",
+                    )
+                    if choice:
+                        answered += 1
+                        if choice == q["answer"]:
+                            st.success(f"Correct! {q['explanation']}")
+                            score += 1
+                        else:
+                            st.error(f"Incorrect. Correct answer: **{q['answer']}** — {q['explanation']}")
+                    elif reveal_all:
+                        st.info(f"Answer: **{q['answer']}** — {q['explanation']}")
+
+            if answered > 0:
+                st.metric(
+                    f"{fname} — MCQ Score",
+                    f"{score} / {len(data['mcqs'])}",
+                    f"{answered} of {len(data['mcqs'])} answered",
+                )
+
+        # Short Answers
+        if data.get("short_answers"):
+            st.markdown("### Short Answer / Viva Questions")
+            for i, q in enumerate(data["short_answers"]):
+                with st.container(border=True):
+                    st.markdown(f"**Q{i+1}. {q['question']}**")
+                    st.text_area(
+                        "Draft your answer here to practice:",
+                        key=f"sa_{f_idx}_{i}",
+                        height=75,
+                        placeholder="Type key points before checking the model answer...",
+                    )
+                    with st.expander("View Model Answer", expanded=reveal_all):
+                        st.write(q["model_answer"])
+
+        # Long Answers
+        if data.get("long_answers"):
+            st.markdown("### Long Answer Questions")
+            for i, q in enumerate(data["long_answers"]):
+                with st.container(border=True):
+                    st.markdown(f"**Q{i+1}. {q['question']}**")
+                    with st.expander("View Structured Exam Answer", expanded=reveal_all):
+                        st.markdown(q["model_answer"])
+
+    st.divider()
+
+    # Bottom PDF Download Button
+    st.download_button(
+        label=f"Download Complete Compiled PDF ({len(results)} File{'s' if len(results) != 1 else ''})",
+        data=pdf_bytes,
+        file_name=download_filename,
+        mime="application/pdf",
+        type="primary",
+        use_container_width=True,
+        key="bottom_pdf_download",
     )
 
     col1, col2 = st.columns(2)
@@ -431,8 +509,8 @@ elif st.session_state.step == 3:
         if st.button("← Regenerate / Change Settings", use_container_width=True):
             go_to(2)
     with col2:
-        if st.button("Start Over with New File", use_container_width=True):
-            st.session_state.quiz_data = None
+        if st.button("Start Over with New Files", use_container_width=True):
+            st.session_state.batch_results = []
             go_to(1)
 
 st.divider()
