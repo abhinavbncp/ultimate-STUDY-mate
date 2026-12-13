@@ -3,15 +3,20 @@ import json
 import streamlit as st
 from google import genai
 from google.genai import types
+from google.genai.errors import ClientError
 from PIL import Image
 from pptx import Presentation
 
-st.set_page_config(page_title="SnapQuiz — Study Generator", layout="centered")
+st.set_page_config(page_title="Ultimate Study Mate", layout="centered")
 
-# Initialize Gemini Client
+# Initialize Gemini Client safely
+if "GEMINI_API_KEY" not in st.secrets:
+    st.error("Missing GEMINI_API_KEY in Streamlit Secrets.")
+    st.stop()
+
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
-# Initialize Navigation & State
+# Initialize Navigation & Session State
 if "step" not in st.session_state:
     st.session_state.step = 1
 if "source_type" not in st.session_state:
@@ -21,30 +26,35 @@ if "quiz_data" not in st.session_state:
 if "q_type" not in st.session_state:
     st.session_state.q_type = None
 
-def go_to(step_num):
+
+def go_to(step_num: int):
     st.session_state.step = step_num
     st.rerun()
 
-def extract_pptx_text(file_bytes):
+
+def extract_pptx_text(file_bytes: bytes) -> str:
     prs = Presentation(io.BytesIO(file_bytes))
     slides_text = []
     for idx, slide in enumerate(prs.slides, start=1):
         content = []
         for shape in slide.shapes:
             if shape.has_text_frame:
-                content.append(shape.text_frame.text.strip())
+                text = shape.text_frame.text.strip()
+                if text:
+                    content.append(text)
         if content:
             slides_text.append(f"--- Slide {idx} ---\n" + "\n".join(content))
     return "\n\n".join(slides_text)
 
+
 # ==========================================
 # HEADER & PROGRESS BAR
 # ==========================================
-st.title("SnapQuiz")
+st.title("Ultimate Study Mate")
 st.progress(st.session_state.step / 3, text=f"Step {st.session_state.step} of 3")
 
 # ==========================================
-# PAGE 1: SELECT SOURCE TYPE
+# PAGE 1: SELECT FILE TYPE
 # ==========================================
 if st.session_state.step == 1:
     st.subheader("1. Choose Your Study Material Format")
@@ -74,7 +84,6 @@ elif st.session_state.step == 2:
     uploaded_content = None
     content_mode = None  # "image", "pdf", or "text"
 
-    # Dynamic Input based on Page 1 choice
     if src == "Picture":
         input_method = st.radio("Input Method:", ["Upload Image File", "Use Camera"], horizontal=True)
         if input_method == "Upload Image File":
@@ -90,8 +99,7 @@ elif st.session_state.step == 2:
     elif src == "PPT":
         ppt_file = st.file_uploader("Upload your lecture slides (.pptx)", type=["pptx"])
         if ppt_file:
-            raw_bytes = ppt_file.read()
-            extracted = extract_pptx_text(raw_bytes)
+            extracted = extract_pptx_text(ppt_file.read())
             if extracted.strip():
                 uploaded_content = extracted
                 content_mode = "text"
@@ -109,15 +117,14 @@ elif st.session_state.step == 2:
 
     st.divider()
 
-    # Question Type & Count Configuration
     q_type = st.selectbox(
         "What type of questions do you want?",
         [
             "MCQs (Multiple Choice)",
             "Short Answers (2-3 Marks / Viva)",
             "Long Answers (5-10 Marks Structured)",
-            "Mixed Exam Set (MCQs + Short + Long)"
-        ]
+            "Mixed Exam Set (MCQs + Short + Long)",
+        ],
     )
     num_q = st.slider("Number of questions", min_value=3, max_value=15, value=5)
 
@@ -127,14 +134,19 @@ elif st.session_state.step == 2:
             go_to(1)
 
     with col_next:
-        generate_clicked = st.button("Generate Questions →", type="primary", use_container_width=True, disabled=(uploaded_content is None))
+        generate_clicked = st.button(
+            "Generate Questions →",
+            type="primary",
+            use_container_width=True,
+            disabled=(uploaded_content is None),
+        )
 
     if generate_clicked and uploaded_content is not None:
         with st.spinner("Analyzing material and building your test..."):
             prompt = f"""
-            You are an expert academic tutor. Strictly based on the provided study material, 
+            You are an expert academic tutor. Strictly based on the provided study material,
             generate {num_q} questions of type: "{q_type}".
-            
+
             Return ONLY valid JSON matching this exact schema (leave unused lists empty `[]`):
             {{
               "mcqs": [
@@ -165,16 +177,24 @@ elif st.session_state.step == 2:
             elif content_mode == "pdf":
                 payload = [
                     types.Part.from_bytes(data=uploaded_content, mime_type="application/pdf"),
-                    prompt
+                    prompt,
                 ]
             else:
                 payload = [f"Study Material:\n{uploaded_content}\n\n{prompt}"]
 
-           response = client.models.generate_content(
-    model="gemini-3.5-flash-lite",
-    contents=payload,
-    config=types.GenerateContentConfig(response_mime_type="application/json")
-)
+            try:
+                response = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=payload,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                st.session_state.quiz_data = json.loads(response.text)
+                st.session_state.q_type = q_type
+                go_to(3)
+            except ClientError as e:
+                st.error(f"Gemini API Error ({e.code}): {e.message}")
+            except Exception as e:
+                st.error(f"Unexpected Error: {e}")
 
 # ==========================================
 # PAGE 3: FINAL QUIZ & STUDY OUTPUT
@@ -189,7 +209,6 @@ elif st.session_state.step == 3:
             go_to(1)
         st.stop()
 
-    # Render MCQs
     if data.get("mcqs"):
         st.markdown("### Multiple Choice Questions")
         score = 0
@@ -207,7 +226,6 @@ elif st.session_state.step == 3:
         if answered == len(data["mcqs"]) and answered > 0:
             st.info(f"**Final MCQ Score: {score} / {len(data['mcqs'])}**")
 
-    # Render Short Answers
     if data.get("short_answers"):
         st.markdown("### Short Answer / Viva Questions")
         for i, q in enumerate(data["short_answers"]):
@@ -216,7 +234,6 @@ elif st.session_state.step == 3:
             with st.expander("View Model Answer"):
                 st.write(q["model_answer"])
 
-    # Render Long Answers
     if data.get("long_answers"):
         st.markdown("### Long Answer Questions")
         for i, q in enumerate(data["long_answers"]):
