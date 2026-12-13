@@ -170,15 +170,11 @@ elif st.session_state.step == 2:
             else:
                 payload = [f"Study Material:\n{uploaded_content}\n\n{prompt}"]
 
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=payload,
-                config=types.GenerateContentConfig(response_mime_type="application/json")
-            )
-
-            st.session_state.quiz_data = json.loads(response.text)
-            st.session_state.q_type = q_type
-            go_to(3)
+           response = client.models.generate_content(
+    model="gemini-3.5-flash-lite",
+    contents=payload,
+    config=types.GenerateContentConfig(response_mime_type="application/json")
+)
 
 # ==========================================
 # PAGE 3: FINAL QUIZ & STUDY OUTPUT
