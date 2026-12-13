@@ -33,7 +33,8 @@ client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 defaults = {
     "step": 1,
     "source_type": None,
-    "batch_results": [],  # List of dicts: {"file_name": str, "quiz_data": dict}
+    "merged_quiz": {"mcqs": [], "short_answers": [], "long_answers": []},
+    "file_names": [],
     "q_type": None,
     "difficulty": "Standard Exam Level",
 }
@@ -110,16 +111,16 @@ def write_block(pdf: FPDF, text: str, font_style: str = "", font_size: int = 10,
     pdf.multi_cell(pdf.epw, line_height, safe_text, wrapmode="CHAR")
 
 
-def build_compiled_pdf(batch_results: list, q_type_label: str, difficulty_label: str) -> bytes:
+def build_unified_pdf(merged_data: dict, file_names: list, q_type_label: str, difficulty_label: str) -> bytes:
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
 
-    # Main Cover / Header Banner
-    write_block(pdf, f"{APP_TITLE} - Compiled Revision Q&A Pack", font_style="B", font_size=16, line_height=9)
+    # Main Header Banner
+    write_block(pdf, f"{APP_TITLE} - Revision Q&A Sheet", font_style="B", font_size=16, line_height=9)
     write_block(
         pdf,
-        f"Created using {APP_TITLE} by {CREATOR_NAME} | Files Included: {len(batch_results)}",
+        f"Created using {APP_TITLE} by {CREATOR_NAME} | Sources: {', '.join(file_names)}",
         font_style="I",
         font_size=9,
         line_height=6,
@@ -133,47 +134,40 @@ def build_compiled_pdf(batch_results: list, q_type_label: str, difficulty_label:
     )
     pdf.ln(5)
 
-    for file_idx, item in enumerate(batch_results, start=1):
-        fname = item["file_name"]
-        data = item["quiz_data"]
-
-        if file_idx > 1:
-            pdf.add_page()
-
-        # File Section Header
-        write_block(pdf, f"FILE {file_idx}: {fname}", font_style="B", font_size=14, line_height=9)
+    # 1. All MCQs Together
+    if merged_data.get("mcqs"):
+        write_block(pdf, "Multiple Choice Questions", font_style="B", font_size=13, line_height=9)
         pdf.ln(2)
+        for i, q in enumerate(merged_data["mcqs"], start=1):
+            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+            for opt in q["options"]:
+                write_block(pdf, f"   {opt}", font_style="", font_size=10)
+            write_block(pdf, f"Correct Answer: {q['answer']}", font_style="B", font_size=10)
+            write_block(pdf, f"Explanation: {q['explanation']}", font_style="I", font_size=10)
+            pdf.ln(3)
 
-        # MCQs Section
-        if data.get("mcqs"):
-            write_block(pdf, "Multiple Choice Questions", font_style="B", font_size=12, line_height=8)
-            pdf.ln(1)
-            for i, q in enumerate(data["mcqs"], start=1):
-                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-                for opt in q["options"]:
-                    write_block(pdf, f"   {opt}", font_style="", font_size=10)
-                write_block(pdf, f"Correct Answer: {q['answer']}", font_style="B", font_size=10)
-                write_block(pdf, f"Explanation: {q['explanation']}", font_style="I", font_size=10)
-                pdf.ln(3)
+    # 2. All Short Answers Together
+    if merged_data.get("short_answers"):
+        if merged_data.get("mcqs"):
+            pdf.ln(3)
+        write_block(pdf, "Short Answer / Viva Questions", font_style="B", font_size=13, line_height=9)
+        pdf.ln(2)
+        for i, q in enumerate(merged_data["short_answers"], start=1):
+            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+            write_block(pdf, f"Model Answer: {q['model_answer']}", font_style="", font_size=10)
+            pdf.ln(3)
 
-        # Short Answers Section
-        if data.get("short_answers"):
-            write_block(pdf, "Short Answer / Viva Questions", font_style="B", font_size=12, line_height=8)
-            pdf.ln(1)
-            for i, q in enumerate(data["short_answers"], start=1):
-                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-                write_block(pdf, f"Model Answer: {q['model_answer']}", font_style="", font_size=10)
-                pdf.ln(3)
-
-        # Long Answers Section
-        if data.get("long_answers"):
-            write_block(pdf, "Long Answer Questions", font_style="B", font_size=12, line_height=8)
-            pdf.ln(1)
-            for i, q in enumerate(data["long_answers"], start=1):
-                write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
-                clean_ans = q["model_answer"].replace("**", "").replace("###", "").replace("##", "")
-                write_block(pdf, clean_ans, font_style="", font_size=10)
-                pdf.ln(4)
+    # 3. All Long Answers Together
+    if merged_data.get("long_answers"):
+        if merged_data.get("mcqs") or merged_data.get("short_answers"):
+            pdf.ln(3)
+        write_block(pdf, "Long Answer Questions", font_style="B", font_size=13, line_height=9)
+        pdf.ln(2)
+        for i, q in enumerate(merged_data["long_answers"], start=1):
+            write_block(pdf, f"Q{i}. {q['question']}", font_style="B", font_size=11)
+            clean_ans = q["model_answer"].replace("**", "").replace("###", "").replace("##", "")
+            write_block(pdf, clean_ans, font_style="", font_size=10)
+            pdf.ln(4)
 
     return bytes(pdf.output())
 
@@ -183,13 +177,13 @@ def build_compiled_pdf(batch_results: list, q_type_label: str, difficulty_label:
 # ==========================================
 st.title(APP_TITLE)
 st.caption(
-    f"Turn up to {MAX_FILES} slides, PDFs, or textbook pages into one compiled revision test • Created by **{CREATOR_NAME}**"
+    f"Turn up to {MAX_FILES} slides, PDFs, or textbook pages into one unified revision test • Created by **{CREATOR_NAME}**"
 )
 
 step_labels = {
     1: "Step 1 of 3: Choose Material Format",
     2: f"Step 2 of 3: Upload (Up to {MAX_FILES} Files) & Customize",
-    3: "Step 3 of 3: Practice & Download Compiled PDF",
+    3: "Step 3 of 3: Practice & Download Unified PDF",
 }
 st.progress(st.session_state.step / 3, text=step_labels[st.session_state.step])
 st.divider()
@@ -233,7 +227,7 @@ elif st.session_state.step == 2:
     src = st.session_state.source_type
     st.subheader(f"Upload up to {MAX_FILES} {src}s")
 
-    prepared_items = []  # List of {"name": str, "mode": str, "content": Any}
+    prepared_items = []
 
     if src == "Picture":
         input_method = st.radio(
@@ -329,7 +323,7 @@ elif st.session_state.step == 2:
     if prepared_items:
         total_est = len(prepared_items) * num_q
         st.info(
-            f"**Batch Summary:** {len(prepared_items)} file(s) × {num_q} questions = **~{total_est} total questions** compiled into one PDF."
+            f"**Batch Summary:** {len(prepared_items)} file(s) × {num_q} questions = **~{total_est} total questions** grouped together by question type."
         )
 
     st.write("")
@@ -347,7 +341,8 @@ elif st.session_state.step == 2:
         )
 
     if generate_clicked and prepared_items:
-        results = []
+        merged = {"mcqs": [], "short_answers": [], "long_answers": []}
+        collected_names = []
         progress_bar = st.progress(0, text="Starting batch generation...")
         had_error = False
 
@@ -398,45 +393,56 @@ elif st.session_state.step == 2:
                     last_err = e
 
             if parsed is not None:
-                results.append({"file_name": item["name"], "quiz_data": parsed})
+                merged["mcqs"].extend(parsed.get("mcqs", []))
+                merged["short_answers"].extend(parsed.get("short_answers", []))
+                merged["long_answers"].extend(parsed.get("long_answers", []))
+                collected_names.append(item["name"])
             else:
                 st.error(f"Error processing '{item['name']}': {last_err}")
                 had_error = True
                 break
 
-        if not had_error and results:
+        if not had_error and collected_names:
             progress_bar.progress(1.0, text="All files processed!")
-            st.session_state.batch_results = results
+            st.session_state.merged_quiz = merged
+            st.session_state.file_names = collected_names
             st.session_state.q_type = q_type
             st.session_state.difficulty = difficulty
             go_to(3)
 
 # ==========================================
-# PAGE 3: FINAL QUIZ & COMPILED PDF EXPORT
+# PAGE 3: UNIFIED QUIZ & COMPILED PDF EXPORT
 # ==========================================
 elif st.session_state.step == 3:
-    results = st.session_state.batch_results
+    data = st.session_state.merged_quiz
+    file_names = st.session_state.file_names
 
-    if not results:
+    total_questions = (
+        len(data.get("mcqs", []))
+        + len(data.get("short_answers", []))
+        + len(data.get("long_answers", []))
+    )
+
+    if total_questions == 0:
         st.warning("No questions found. Let's upload your study material first.")
         if st.button("Go to Step 1"):
             go_to(1)
         st.stop()
 
-    st.subheader(f"Compiled Practice Set ({len(results)} File{'s' if len(results) != 1 else ''})")
-    st.caption(f"{st.session_state.q_type} • {st.session_state.difficulty}")
+    st.subheader(f"Unified Practice Set ({total_questions} Questions)")
+    st.caption(f"{st.session_state.q_type} • {st.session_state.difficulty} • {len(file_names)} source file(s)")
 
     reveal_all = st.toggle("Show all model answers & explanations immediately", value=False)
 
     # Top Quick-Download Button
-    pdf_bytes = build_compiled_pdf(results, st.session_state.q_type, st.session_state.difficulty)
+    pdf_bytes = build_unified_pdf(data, file_names, st.session_state.q_type, st.session_state.difficulty)
     download_filename = (
-        f"{results[0]['file_name']}_QA_Notes.pdf"
-        if len(results) == 1
-        else f"Compiled_{len(results)}_Files_StudyMate_QA.pdf"
+        f"{file_names[0]}_QA_Notes.pdf"
+        if len(file_names) == 1
+        else f"StudyMate_{len(file_names)}_Files_Unified_QA.pdf"
     )
     st.download_button(
-        label=f"Download Compiled Q&A Pack ({len(results)} File{'s' if len(results) != 1 else ''} in 1 PDF)",
+        label=f"Download Unified Q&A Sheet ({total_questions} Questions in 1 PDF)",
         data=pdf_bytes,
         file_name=download_filename,
         mime="application/pdf",
@@ -444,75 +450,73 @@ elif st.session_state.step == 3:
         use_container_width=True,
     )
 
-    # Render each file's questions in a clean section
-    for f_idx, item in enumerate(results):
-        fname = item["file_name"]
-        data = item["quiz_data"]
+    st.divider()
 
-        st.divider()
-        st.markdown(f"## File {f_idx + 1}: {fname}")
-
-        # MCQs
-        if data.get("mcqs"):
-            st.markdown("### Multiple Choice Questions")
-            score = 0
-            answered = 0
-            for i, q in enumerate(data["mcqs"]):
-                with st.container(border=True):
-                    st.markdown(f"**Q{i+1}. {q['question']}**")
-                    choice = st.radio(
-                        "Select your answer:",
-                        q["options"],
-                        key=f"mcq_{f_idx}_{i}",
-                        index=None,
-                        label_visibility="collapsed",
-                    )
-                    if choice:
-                        answered += 1
-                        if choice == q["answer"]:
-                            st.success(f"Correct! {q['explanation']}")
-                            score += 1
-                        else:
-                            st.error(f"Incorrect. Correct answer: **{q['answer']}** — {q['explanation']}")
-                    elif reveal_all:
-                        st.info(f"Answer: **{q['answer']}** — {q['explanation']}")
-
-            if answered > 0:
-                st.metric(
-                    f"{fname} — MCQ Score",
-                    f"{score} / {len(data['mcqs'])}",
-                    f"{answered} of {len(data['mcqs'])} answered",
+    # 1. ALL MCQs TOGETHER
+    if data.get("mcqs"):
+        st.markdown(f"## Multiple Choice Questions ({len(data['mcqs'])})")
+        score = 0
+        answered = 0
+        for i, q in enumerate(data["mcqs"]):
+            with st.container(border=True):
+                st.markdown(f"**Q{i+1}. {q['question']}**")
+                choice = st.radio(
+                    "Select your answer:",
+                    q["options"],
+                    key=f"mcq_unified_{i}",
+                    index=None,
+                    label_visibility="collapsed",
                 )
+                if choice:
+                    answered += 1
+                    if choice == q["answer"]:
+                        st.success(f"Correct! {q['explanation']}")
+                        score += 1
+                    else:
+                        st.error(f"Incorrect. Correct answer: **{q['answer']}** — {q['explanation']}")
+                elif reveal_all:
+                    st.info(f"Answer: **{q['answer']}** — {q['explanation']}")
 
-        # Short Answers
-        if data.get("short_answers"):
-            st.markdown("### Short Answer / Viva Questions")
-            for i, q in enumerate(data["short_answers"]):
-                with st.container(border=True):
-                    st.markdown(f"**Q{i+1}. {q['question']}**")
-                    st.text_area(
-                        "Draft your answer here to practice:",
-                        key=f"sa_{f_idx}_{i}",
-                        height=75,
-                        placeholder="Type key points before checking the model answer...",
-                    )
-                    with st.expander("View Model Answer", expanded=reveal_all):
-                        st.write(q["model_answer"])
+        if answered > 0:
+            st.metric(
+                "Total MCQ Score",
+                f"{score} / {len(data['mcqs'])}",
+                f"{answered} of {len(data['mcqs'])} answered",
+            )
 
-        # Long Answers
-        if data.get("long_answers"):
-            st.markdown("### Long Answer Questions")
-            for i, q in enumerate(data["long_answers"]):
-                with st.container(border=True):
-                    st.markdown(f"**Q{i+1}. {q['question']}**")
-                    with st.expander("View Structured Exam Answer", expanded=reveal_all):
-                        st.markdown(q["model_answer"])
+    # 2. ALL SHORT ANSWERS TOGETHER
+    if data.get("short_answers"):
+        if data.get("mcqs"):
+            st.divider()
+        st.markdown(f"## Short Answer / Viva Questions ({len(data['short_answers'])})")
+        for i, q in enumerate(data["short_answers"]):
+            with st.container(border=True):
+                st.markdown(f"**Q{i+1}. {q['question']}**")
+                st.text_area(
+                    "Draft your answer here to practice:",
+                    key=f"sa_unified_{i}",
+                    height=75,
+                    placeholder="Type key points before checking the model answer...",
+                )
+                with st.expander("View Model Answer", expanded=reveal_all):
+                    st.write(q["model_answer"])
+
+    # 3. ALL LONG ANSWERS TOGETHER
+    if data.get("long_answers"):
+        if data.get("mcqs") or data.get("short_answers"):
+            st.divider()
+        st.markdown(f"## Long Answer Questions ({len(data['long_answers'])})")
+        for i, q in enumerate(data["long_answers"]):
+            with st.container(border=True):
+                st.markdown(f"**Q{i+1}. {q['question']}**")
+                with st.expander("View Structured Exam Answer", expanded=reveal_all):
+                    st.markdown(q["model_answer"])
 
     st.divider()
 
     # Bottom PDF Download Button
     st.download_button(
-        label=f"Download Complete Compiled PDF ({len(results)} File{'s' if len(results) != 1 else ''})",
+        label=f"Download Complete Unified PDF ({total_questions} Questions)",
         data=pdf_bytes,
         file_name=download_filename,
         mime="application/pdf",
@@ -527,7 +531,8 @@ elif st.session_state.step == 3:
             go_to(2)
     with col2:
         if st.button("Start Over with New Files", use_container_width=True):
-            st.session_state.batch_results = []
+            st.session_state.merged_quiz = {"mcqs": [], "short_answers": [], "long_answers": []}
+            st.session_state.file_names = []
             go_to(1)
 
 st.divider()
