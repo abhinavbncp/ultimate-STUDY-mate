@@ -3,3 +3,4 @@ google-genai
 pillow
 python-pptx
 fpdf2
+pydantic
