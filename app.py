@@ -1,4 +1,3 @@
-import io
 import json
 import os
 import re
@@ -21,12 +20,13 @@ st.set_page_config(
     layout="wide",
 )
 
+if "step" not in st.session_state:
+    st.session_state.step = 1  # 1 = Load, 2 = Customize, 3 = Practice & Export
+
 if "materials" not in st.session_state:
-    # Dict mapping source_name -> {"type": "text"|"image", "content": str|Image}
     st.session_state.materials = {}
 
 if "generated_qa" not in st.session_state:
-    # Dict mapping source_name -> list of question dicts
     st.session_state.generated_qa = {}
 
 if "show_answers" not in st.session_state:
@@ -46,7 +46,7 @@ Positive Feedback System: Strengthens or reinforces a change in one of the body'
 
 
 # ---------------------------------------------------------
-# 2. HELPER FUNCTIONS (EXTRACTION, GEMINI, PDF EXPORT)
+# 2. HELPER FUNCTIONS
 # ---------------------------------------------------------
 def get_gemini_client() -> genai.Client:
     api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
@@ -175,115 +175,177 @@ def build_revision_pdf(generated_qa: Dict[str, List[dict]]) -> bytes:
 
 
 # ---------------------------------------------------------
-# 3. HERO HEADER & INTERACTIVE STEP 1 LANDING CARDS
+# 3. HEADER & LIVE STEP INDICATOR BAR
 # ---------------------------------------------------------
 st.markdown("## 📚 Ultimate Study Mate")
 st.caption(
     "Convert lecture slides, PDFs, or textbook pages into structured exam Q&As in seconds — built for NEP 2020 B.Pharm exam prep."
 )
 
-left_col, right_col = st.columns([1.45, 1], gap="medium")
+# Visual Step Tracker so users always see where they are
+s1, s2, s3 = st.columns(3)
+with s1:
+    if st.session_state.step == 1:
+        st.info("**1️⃣ Step 1: Load Notes** *(Active)*")
+    else:
+        st.success("✅ **1️⃣ Notes Loaded**")
+with s2:
+    if st.session_state.step == 2:
+        st.info("**2️⃣ Step 2: Customize Q&As** *(Active)*")
+    elif st.session_state.step > 2:
+        st.success("✅ **2️⃣ Q&As Generated**")
+    else:
+        st.markdown("⬜ **2️⃣ Step 2: Customize Q&As**")
+with s3:
+    if st.session_state.step == 3:
+        st.info("**3️⃣ Step 3: Practice & PDF** *(Active)*")
+    else:
+        st.markdown("⬜ **3️⃣ Step 3: Practice & PDF**")
 
-with left_col:
-    with st.container(border=True):
-        st.markdown("### 📤 Step 1: Load Your Study Material")
-        st.caption("Upload up to **5 files** at once, or test immediately with the sample topic below.")
+st.divider()
 
-        file_mode = st.radio(
-            "Select input type:",
-            ["📄 PDF Notes", "📊 Lecture PPTs", "📸 Textbook Photos"],
-            horizontal=True,
-            label_visibility="collapsed",
-        )
 
-        uploaded_files = None
-        if file_mode == "📄 PDF Notes":
-            uploaded_files = st.file_uploader(
-                "Drop chapter PDFs here (max 5)",
-                type=["pdf"],
-                accept_multiple_files=True,
-                key="pdf_uploader",
+# ---------------------------------------------------------
+# 4. STEP 1 VIEW: UPLOAD OR 1-CLICK SAMPLE DEMO
+# ---------------------------------------------------------
+if st.session_state.step == 1:
+    left_col, right_col = st.columns([1.45, 1], gap="medium")
+
+    with left_col:
+        with st.container(border=True):
+            st.markdown("### 📤 Upload Your Study Material")
+            st.caption("Upload up to **5 files** at once — the next step opens automatically once loaded.")
+
+            file_mode = st.radio(
+                "Select input type:",
+                ["📄 PDF Notes", "📊 Lecture PPTs", "📸 Textbook Photos"],
+                horizontal=True,
+                label_visibility="collapsed",
             )
-        elif file_mode == "📊 Lecture PPTs":
-            uploaded_files = st.file_uploader(
-                "Drop .pptx lecture decks here (max 5)",
-                type=["pptx"],
-                accept_multiple_files=True,
-                key="ppt_uploader",
-            )
-        else:
-            uploaded_files = st.file_uploader(
-                "Drop textbook pages or handwritten notes (max 5)",
-                type=["png", "jpg", "jpeg"],
-                accept_multiple_files=True,
-                key="img_uploader",
-            )
 
-        if uploaded_files:
-            if len(uploaded_files) > 5:
-                st.warning("Maximum 5 files allowed at once. Processing the first 5 files.")
-                uploaded_files = uploaded_files[:5]
+            uploaded_files = None
+            if file_mode == "📄 PDF Notes":
+                uploaded_files = st.file_uploader(
+                    "Drop chapter PDFs here (max 5)",
+                    type=["pdf"],
+                    accept_multiple_files=True,
+                    key="pdf_uploader",
+                )
+            elif file_mode == "📊 Lecture PPTs":
+                uploaded_files = st.file_uploader(
+                    "Drop .pptx lecture decks here (max 5)",
+                    type=["pptx"],
+                    accept_multiple_files=True,
+                    key="ppt_uploader",
+                )
+            else:
+                uploaded_files = st.file_uploader(
+                    "Drop textbook pages or handwritten notes (max 5)",
+                    type=["png", "jpg", "jpeg"],
+                    accept_multiple_files=True,
+                    key="img_uploader",
+                )
 
-            new_materials = {}
-            for f in uploaded_files:
-                if f.name.lower().endswith(".pdf"):
-                    text = extract_pdf_text(f)
-                    if text.strip():
-                        new_materials[f.name] = {"type": "text", "content": text}
+            if uploaded_files:
+                if len(uploaded_files) > 5:
+                    st.toast("⚠️ Only the first 5 files will be processed.", icon="⚠️")
+                    uploaded_files = uploaded_files[:5]
+
+                with st.status("Reading your uploaded files...", expanded=True) as status:
+                    new_materials = {}
+                    for f in uploaded_files:
+                        st.write(f"📄 Processing **{f.name}**...")
+                        if f.name.lower().endswith(".pdf"):
+                            text = extract_pdf_text(f)
+                            if text.strip():
+                                new_materials[f.name] = {"type": "text", "content": text}
+                            else:
+                                st.warning(
+                                    f"`{f.name}` appears to be scanned images with no selectable text — upload photos of the pages instead."
+                                )
+                        elif f.name.lower().endswith(".pptx"):
+                            text = extract_pptx_text(f)
+                            if text.strip():
+                                new_materials[f.name] = {"type": "text", "content": text}
+                        else:
+                            img = Image.open(f).convert("RGB")
+                            new_materials[f.name] = {"type": "image", "content": img}
+
+                    if new_materials:
+                        st.session_state.materials = new_materials
+                        st.session_state.generated_qa = {}
+                        st.session_state.step = 2
+                        status.update(label="✅ Files ready! Moving to Step 2...", state="complete")
+                        st.toast(f"✅ Loaded {len(new_materials)} file(s)! Moving to Step 2...", icon="🚀")
+                        st.rerun()
                     else:
-                        st.warning(f"Could not read selectable text from `{f.name}` (try uploading page photos instead).")
-                elif f.name.lower().endswith(".pptx"):
-                    text = extract_pptx_text(f)
-                    if text.strip():
-                        new_materials[f.name] = {"type": "text", "content": text}
-                else:
-                    img = Image.open(f).convert("RGB")
-                    new_materials[f.name] = {"type": "image", "content": img}
+                        status.update(label="⚠️ No readable text found in uploaded files.", state="error")
 
-            if new_materials:
-                st.session_state.materials = new_materials
-                st.success(f"✅ Loaded {len(new_materials)} file(s): {', '.join(new_materials.keys())}")
-
-        st.divider()
-        demo_c1, demo_c2 = st.columns([1.2, 1], vertical_alignment="center")
-        with demo_c1:
-            st.caption("No notes handy right now? Test the app in one click:")
-        with demo_c2:
-            if st.button("⚡ Try Sample HAP Topic", use_container_width=True):
-                st.session_state.materials = {
-                    "Sample_HAP_Homeostasis.txt": {
-                        "type": "text",
-                        "content": SAMPLE_HAP_TEXT,
+            st.divider()
+            demo_c1, demo_c2 = st.columns([1.2, 1], vertical_alignment="center")
+            with demo_c1:
+                st.caption("No file handy right now? See how it works in 1 tap:")
+            with demo_c2:
+                if st.button("⚡ Try Sample HAP Topic", key="sample_hap_btn", use_container_width=True):
+                    st.toast("⚡ Sample HAP topic selected! Generating 5 MCQs...", icon="⚡")
+                    st.session_state.materials = {
+                        "Sample_HAP_Homeostasis.txt": {
+                            "type": "text",
+                            "content": SAMPLE_HAP_TEXT,
+                        }
                     }
-                }
-                st.session_state.generated_qa = {}
-                st.rerun()
+                    client = get_gemini_client()
+                    with st.status("Generating 5 sample Homeostasis MCQs...", expanded=True) as status:
+                        try:
+                            qa_list = generate_questions_for_item(
+                                client=client,
+                                source_name="Sample_HAP_Homeostasis.txt",
+                                item_data=st.session_state.materials["Sample_HAP_Homeostasis.txt"],
+                                q_type="MCQs (1 Mark with Options A/B/C/D)",
+                                num_questions=5,
+                            )
+                            st.session_state.generated_qa = {"Sample_HAP_Homeostasis.txt": qa_list}
+                            st.session_state.show_answers = {}
+                            st.session_state.step = 3
+                            status.update(label="✅ Sample quiz ready!", state="complete")
+                            st.toast("✅ 5 sample MCQs generated!", icon="🎉")
+                            st.rerun()
+                        except Exception as exc:
+                            status.update(label="❌ Generation failed", state="error")
+                            st.error(f"Could not generate sample questions: {exc}")
 
-with right_col:
-    with st.container(border=True):
-        st.markdown("### 🚧 Ready-Made NEP 2020 Notes")
-        st.warning("**Under Process** — Pre-uploaded subject question banks are currently being compiled.")
-        st.caption("Upcoming B.Pharm Sem 1 Libraries:")
+    with right_col:
+        with st.container(border=True):
+            st.markdown("### 🚧 Ready-Made NEP 2020 Notes")
+            st.warning("**Under Process** — Pre-uploaded subject question banks are currently being compiled.")
+            st.caption("Upcoming B.Pharm Sem 1 Libraries:")
 
-        st.button("🫀 Human Anatomy & Physiology (Soon)", disabled=True, use_container_width=True)
-        st.button("💊 Pharmaceutics-I (Soon)", disabled=True, use_container_width=True)
-        st.button("🧪 Pharmaceutical Analysis (Soon)", disabled=True, use_container_width=True)
-        st.caption("👈 Until then, upload your own slides/PDFs or click **Try Sample HAP Topic** on the left!")
+            if st.button("🫀 Human Anatomy & Physiology (Soon)", use_container_width=True):
+                st.toast("🚧 HAP ready-made notes are under process — upload your own slides on the left!", icon="🚧")
+            if st.button("💊 Pharmaceutics-I (Soon)", use_container_width=True):
+                st.toast("🚧 Pharmaceutics-I notes are under process — upload your own slides on the left!", icon="🚧")
+            if st.button("🧪 Pharmaceutical Analysis (Soon)", use_container_width=True):
+                st.toast("🚧 Analysis notes are under process — upload your own slides on the left!", icon="🚧")
+            st.caption("👈 Tap **Try Sample HAP Topic** on the left for an instant live demo!")
 
 
 # ---------------------------------------------------------
-# 4. STEP 2: CUSTOMIZE & GENERATE EXAM QUESTIONS
+# 5. STEP 2 VIEW: CUSTOMIZE & GENERATE EXAM QUESTIONS
 # ---------------------------------------------------------
-if st.session_state.materials:
-    st.markdown("---")
-    with st.container(border=True):
-        st.markdown("### ⚙️ Step 2: Customize & Generate Questions")
-        st.caption(f"Ready to process: **{', '.join(st.session_state.materials.keys())}**")
+elif st.session_state.step == 2:
+    if st.button("← Back to Change Files"):
+        st.toast("↩️ Returned to Step 1", icon="📂")
+        st.session_state.step = 1
+        st.rerun()
 
-        cfg1, cfg2, cfg3 = st.columns([1.4, 1, 1], vertical_alignment="bottom")
+    with st.container(border=True):
+        st.markdown("### ⚙️ Step 2: Customize Your Exam Questions")
+        st.success(f"📂 **Loaded Material:** {', '.join(st.session_state.materials.keys())}")
+
+        cfg1, cfg2 = st.columns([1.4, 1])
         with cfg1:
             q_type = st.selectbox(
-                "Exam Question Format",
+                "Choose Exam Question Format",
                 [
                     "MCQs (1 Mark with Options A/B/C/D)",
                     "Short / Viva Questions (2–3 Marks)",
@@ -298,61 +360,70 @@ if st.session_state.materials:
                 max_value=20,
                 value=5,
             )
-        with cfg3:
-            generate_clicked = st.button(
-                "🚀 Generate Exam Q&As",
-                type="primary",
-                use_container_width=True,
-            )
 
-        if generate_clicked:
+        if st.button("🚀 Generate Exam Q&As Now", type="primary", use_container_width=True):
+            st.toast("🚀 Generating your exam Q&As with Gemini AI...", icon="🤖")
             client = get_gemini_client()
             results = {}
-            progress = st.progress(0, text="Generating exam questions with Gemini AI...")
             items = list(st.session_state.materials.items())
 
-            for idx, (name, item_data) in enumerate(items, start=1):
-                progress.progress(
-                    (idx - 1) / len(items),
-                    text=f"Analyzing {name} ({idx}/{len(items)})...",
-                )
-                try:
-                    qa_list = generate_questions_for_item(
-                        client=client,
-                        source_name=name,
-                        item_data=item_data,
-                        q_type=q_type,
-                        num_questions=num_questions,
-                    )
-                    results[name] = qa_list
-                except Exception as exc:
-                    st.error(f"Error generating questions for `{name}`: {exc}")
+            with st.status("Generating exam questions — please wait (~10–20s)...", expanded=True) as status:
+                for idx, (name, item_data) in enumerate(items, start=1):
+                    st.write(f"🧠 Analyzing **{name}** ({idx}/{len(items)})...")
+                    try:
+                        qa_list = generate_questions_for_item(
+                            client=client,
+                            source_name=name,
+                            item_data=item_data,
+                            q_type=q_type,
+                            num_questions=num_questions,
+                        )
+                        results[name] = qa_list
+                    except Exception as exc:
+                        st.error(f"Error generating questions for `{name}`: {exc}")
 
-            progress.progress(1.0, text="Done!")
-            if results:
-                st.session_state.generated_qa = results
-                st.session_state.show_answers = {}
+                if results:
+                    st.session_state.generated_qa = results
+                    st.session_state.show_answers = {}
+                    st.session_state.step = 3
+                    status.update(label="✅ All questions generated! Opening Step 3...", state="complete")
+                    st.toast("✅ Questions ready! Opening quiz & PDF export...", icon="🎉")
+                    st.rerun()
+                else:
+                    status.update(label="⚠️ Could not generate questions.", state="error")
 
 
 # ---------------------------------------------------------
-# 5. STEP 3: INTERACTIVE PRACTICE & UNIFIED PDF EXPORT
+# 6. STEP 3 VIEW: INTERACTIVE PRACTICE & PDF EXPORT
 # ---------------------------------------------------------
-if st.session_state.generated_qa:
-    st.markdown("---")
+elif st.session_state.step == 3:
+    nav1, nav2, _ = st.columns([1, 1.2, 2])
+    with nav1:
+        if st.button("← Upload New Files", use_container_width=True):
+            st.toast("📂 Ready for new files!", icon="📂")
+            st.session_state.step = 1
+            st.rerun()
+    with nav2:
+        if st.button("⚙️ Regenerate / Change Format", use_container_width=True):
+            st.toast("⚙️ Adjust question format or count", icon="⚙️")
+            st.session_state.step = 2
+            st.rerun()
+
     top_l, top_r = st.columns([1.5, 1], vertical_alignment="center")
     with top_l:
         st.markdown("### 📝 Step 3: Self-Test & Export Revision PDF")
-        st.caption("Test yourself on each question first, then reveal answers or download everything as one PDF.")
+        st.caption("Tap **Show Answer** on each card to test yourself, or download everything as one revision PDF.")
     with top_r:
         pdf_bytes = build_revision_pdf(st.session_state.generated_qa)
-        st.download_button(
+        if st.download_button(
             label="📥 Download Unified Revision PDF",
             data=pdf_bytes,
             file_name="Ultimate_Study_Mate_Revision.pdf",
             mime="application/pdf",
             type="primary",
             use_container_width=True,
-        )
+        ):
+            st.toast("📥 Downloading your Revision PDF!", icon="📄")
 
     b1, b2, _ = st.columns([1, 1, 3])
     with b1:
@@ -360,9 +431,13 @@ if st.session_state.generated_qa:
             for src, q_list in st.session_state.generated_qa.items():
                 for i in range(len(q_list)):
                     st.session_state.show_answers[f"{src}_{i}"] = True
+            st.toast("👁️ All answers revealed!", icon="👁️")
+            st.rerun()
     with b2:
         if st.button("🙈 Hide All Answers", use_container_width=True):
             st.session_state.show_answers = {}
+            st.toast("🙈 All answers hidden!", icon="🙈")
+            st.rerun()
 
     for src, q_list in st.session_state.generated_qa.items():
         st.markdown(f"#### 📂 {src}")
@@ -380,7 +455,7 @@ if st.session_state.generated_qa:
 
 
 # ---------------------------------------------------------
-# 6. FOOTER & TRANSPARENCY DISCLAIMER
+# 7. FOOTER & DISCLAIMER
 # ---------------------------------------------------------
 st.markdown("---")
 st.caption(
