@@ -1,6 +1,6 @@
 streamlit
 google-genai
-pillow
+pypdf
 python-pptx
 fpdf2
-pydantic
+Pillow
